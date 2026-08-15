@@ -77,6 +77,23 @@ module saasbo_mo
     ! symptom was relevance() returning its never-fitted sentinel.
     !
     integer               :: n_min_fit    = 0      ! 0 = derive as max(d+2, 8)
+    !
+    ! Geometry of the acquisition candidates.
+    !
+    !   'box'      uniform in [lo,hi] -- correct when the objective really is
+    !              defined on a box
+    !   'simplex'  Dirichlet(cand_alpha) -- for objectives that NORMALIZE the
+    !              vector before use
+    !
+    ! This is not cosmetic. Uniform draws in a box, once normalized, pile up
+    ! hard at the centre of the simplex: the normalized sum of iid uniforms
+    ! concentrates. In 'box' mode on a normalizing objective the optimizer can
+    ! therefore only ever propose near-uniform vectors, and no amount of good
+    ! training data will help -- measured: 46 consecutive evaluations with zero
+    ! improvement while the optimum sat well outside the reachable region.
+    !
+    character(8)          :: cand_mode    = 'box'
+    real(dp)              :: cand_alpha   = 0.3_dp
     integer               :: seed         = 0
     real(dp)              :: tau0         = 0.1_dp
     integer               :: fit_n        = -1
@@ -379,27 +396,43 @@ contains
 
     integer  :: i, kk, ibest, pass
     real(dp) :: step, ei_inc
-    real(dp), allocatable :: zc(:,:), ei(:), z(:), trial(:,:), etr(:)
+    real(dp), allocatable :: zc(:,:), ei(:), z(:), trial(:,:), etr(:), alph(:)
 
     allocate( z(this%d) )
 
     if ( this%n < this%n_min_fit ) then
-      ! Too little data for a GP worth trusting -- stay random.
-      do kk = 1, this%d
-        z(kk) = this%rng%uniform()
-      end do
-      xnext = this%lo + z * ( this%hi - this%lo )
+      ! Too little data for a GP worth trusting -- stay random, but in the
+      ! SAME geometry the search will use, or the initial design explores a
+      ! different space from the optimizer.
+      if ( this%cand_mode == 'simplex' ) then
+        allocate( alph(this%d), source = this%cand_alpha )
+        call this%rng%dirichlet( alph, z )
+        deallocate( alph )
+        xnext = z
+      else
+        do kk = 1, this%d
+          z(kk) = this%rng%uniform()
+        end do
+        xnext = this%lo + z * ( this%hi - this%lo )
+      end if
       return
     end if
 
     if ( this%fit_n /= this%n ) call this%fit()
 
-    allocate( zc(this%n_candidates, this%d), ei(this%n_candidates) )
-    do i = 1, this%n_candidates
-      do kk = 1, this%d
-        zc(i,kk) = this%rng%uniform()
+    allocate( zc(this%n_candidates, this%d), ei(this%n_candidates), alph(this%d) )
+    if ( this%cand_mode == 'simplex' ) then
+      alph = this%cand_alpha
+      do i = 1, this%n_candidates
+        call this%rng%dirichlet( alph, zc(i,:) )
       end do
-    end do
+    else
+      do i = 1, this%n_candidates
+        do kk = 1, this%d
+          zc(i,kk) = this%rng%uniform()
+        end do
+      end do
+    end if
     call this%ei( zc, ei )
     ibest  = maxloc( ei, dim = 1 )
     z      = zc(ibest,:)

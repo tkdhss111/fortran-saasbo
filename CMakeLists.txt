@@ -68,7 +68,7 @@ endif ()
 
 enable_testing ()
 
-foreach ( t test_gradient test_nuts test_parity test_branin )
+foreach ( t test_gradient test_nuts test_parity test_branin test_sampling test_simplex_bo )
   if ( EXISTS ${CMAKE_SOURCE_DIR}/test/${t}.f90 )
     add_executable ( ${t} test/${t}.f90 )
     target_link_libraries ( ${t} PRIVATE saasbo )

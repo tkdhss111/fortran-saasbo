@@ -52,6 +52,8 @@ module rng_mo
     procedure :: uniform     => rng_uniform
     procedure :: normal      => rng_normal
     procedure :: exponential => rng_exponential
+    procedure :: gamma       => rng_gamma
+    procedure :: dirichlet   => rng_dirichlet
   end type
 
 contains
@@ -125,6 +127,84 @@ contains
     this%spare   = rad * sin( ang )
     this%has_spare = .true.
   end function
+
+  !
+  ! Gamma(shape, 1) by Marsaglia-Tsang (2000).
+  !
+  ! That method requires shape >= 1. For shape < 1 -- which is the interesting
+  ! range here, because it is what produces SPARSE Dirichlet draws -- the boost
+  ! identity is used:
+  !
+  !     X ~ Gamma(a)   <=>   X = Y * U**(1/a),  Y ~ Gamma(a+1),  U ~ Uniform
+  !
+  ! Sampling shape < 1 without the boost silently returns the wrong
+  ! distribution, and the symptom is a Dirichlet that will not produce sparse
+  ! draws -- exactly the failure this is meant to avoid.
+  !
+  recursive real(dp) function rng_gamma( this, shape ) result( g )
+    class(rng_ty), intent(inout) :: this
+    real(dp),      intent(in)    :: shape
+    real(dp) :: a, d, c, x, v, u
+
+    if ( shape <= 0.0_dp ) then
+      g = 0.0_dp
+      return
+    end if
+
+    if ( shape < 1.0_dp ) then
+      g = rng_gamma( this, shape + 1.0_dp )
+      u = rng_uniform( this )
+      do while ( u <= 0.0_dp )
+        u = rng_uniform( this )
+      end do
+      g = g * u**( 1.0_dp / shape )
+      return
+    end if
+
+    a = shape
+    d = a - 1.0_dp / 3.0_dp
+    c = 1.0_dp / sqrt( 9.0_dp * d )
+    do
+      do
+        x = rng_normal( this )
+        v = 1.0_dp + c * x
+        if ( v > 0.0_dp ) exit
+      end do
+      v = v * v * v
+      u = rng_uniform( this )
+      if ( u < 1.0_dp - 0.0331_dp * x**4 ) exit
+      if ( log( u ) < 0.5_dp * x * x + d * ( 1.0_dp - v + log( v ) ) ) exit
+    end do
+    g = d * v
+  end function
+
+  !
+  ! Dirichlet(alpha) on the simplex, as normalized independent Gamma draws.
+  !
+  ! alpha < 1 concentrates mass on the CORNERS (sparse vectors); alpha = 1 is
+  ! uniform over the simplex; alpha > 1 concentrates at the centre.
+  !
+  ! This matters more than it looks. Drawing each coordinate uniformly from a
+  ! box and then normalizing does NOT sample the simplex -- the normalized sum
+  ! of iid uniforms concentrates hard at the centre, so every draw comes back
+  ! looking like the uniform vector and no sparse region is ever visited.
+  !
+  subroutine rng_dirichlet( this, alpha, w )
+    class(rng_ty), intent(inout) :: this
+    real(dp),      intent(in)    :: alpha(:)
+    real(dp),      intent(out)   :: w(:)
+    integer  :: k
+    real(dp) :: tot
+    do k = 1, size( alpha )
+      w(k) = rng_gamma( this, alpha(k) )
+    end do
+    tot = sum( w )
+    if ( tot <= 0.0_dp ) then
+      w = 1.0_dp / real( size( w ), dp )   ! degenerate draw; fall back to uniform
+    else
+      w = w / tot
+    end if
+  end subroutine
 
   !
   ! Known-answer test. Guards against a build without wrapping arithmetic, in
