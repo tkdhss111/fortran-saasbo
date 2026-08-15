@@ -7,8 +7,9 @@ and you can afford perhaps a hundred evaluations.
 Based on Eriksson & Jankowiak (2021), *High-Dimensional Bayesian Optimization
 with Sparse Axis-Aligned Subspaces*, UAI.
 
-Status: **Python pilot complete and validated.** Fortran port in progress; the
-pilot in `pilot/` is the executable specification for it.
+Status: **Fortran implementation complete and validated against the Python
+reference.** The pilot in `pilot/` remains the executable specification and the
+parity reference.
 
 ## When this is the right tool
 
@@ -83,7 +84,7 @@ x_best, y_best = opt.best()
 rel = opt.relevance()             # per-dimension inverse squared lengthscale
 ```
 
-The planned Fortran interface mirrors this exactly:
+The Fortran interface mirrors this exactly:
 
 ```fortran
 type(saasbo_ty) :: opt
@@ -93,12 +94,41 @@ x_next = opt%ask ()
 rel    = opt%relevance ()
 ```
 
+## Building
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_Fortran_COMPILER=ifx -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build
+```
+
+Two requirements, both enforced by the build:
+
+**Fortran-95 BLAS/LAPACK interfaces** (`gemm`, `syrk`, `potrf`, ...). MKL ships
+these; set `MKLROOT`. netlib LAPACK95 also works via `LAPACK95_ROOT`. CMake
+fails with an explicit message rather than silently falling back to F77.
+
+**Wrapping integer arithmetic** — `-fno-strict-overflow` (ifx/icx) or `-fwrapv`
+(gfortran), added automatically. This is not optional. splitmix64 and
+xoshiro256++ are defined modulo 2^64, Fortran has no unsigned integers before
+F2023, so the operations overflow `int64`, which is undefined behaviour. ifx at
+`-O2` and above folds them to a **constant**: every seed then produces an
+identical stream, while still passing a uniformity test. Only a per-seed
+comparison exposes it. Because that failure is silent and catastrophic,
+`rng_selftest` checks known-answer vectors and `saasbo_init` refuses to run if
+it fails. Do not remove that check.
+
 ## Validation
 
 ```
-python3 pilot/test_gradient.py     analytic gradients vs central differences
-python3 pilot/test_nuts.py         NUTS vs closed-form moments
-python3 pilot/benchmark_branin.py  Branin embedded in 22-D
+build/test_gradient    analytic gradients vs central differences
+build/test_nuts        NUTS vs closed-form moments
+build/test_parity      Fortran vs the Python reference, plus a speed comparison
+build/test_branin      Branin embedded in 22-D, full ask/tell loop
+
+python3 pilot/test_gradient.py     the same checks on the reference
+python3 pilot/test_nuts.py
+python3 pilot/benchmark_branin.py
 ```
 
 All gradients are analytic — there is no autodiff anywhere, which is what makes
@@ -107,27 +137,59 @@ never skip: a sign error in `dK/d(rho_k)` does not raise, it silently makes NUTS
 sample the wrong posterior while the optimizer keeps returning plausible
 points. A central difference catches it in seconds; nothing downstream will.
 
-Current results:
+Current results.
+
+Python reference:
 
 ```
 gradients      max relative error 1e-9 .. 4e-8   (4/4 pass)
-NUTS           mean, covariance and ill-conditioned scales recovered (3/3 pass)
-
-Branin in 22-D, 2 active dimensions, 50 evaluations:
-  regret SAASBO   0.027
-  regret random   1.302
-  relevance       dim 3 -> 1.3202, dim 11 -> 0.1539, other 20 -> 0.0000
-  cost            0.72 s per iteration
+NUTS           mean, covariance and ill-conditioned scales recovered (3/3)
+Branin 22-D    regret 0.027 vs random 1.302; dims 3 and 11 found, other 20 -> 0
 ```
 
-Both active dimensions recovered out of 22, every inert dimension shrunk to
-exactly zero.
+Fortran:
+
+```
+gradients      dk/dr2 finite at r2=0; logML 3.61e-08; posterior 8.09e-08  (3/3)
+NUTS           mean/cov/ill-conditioned recovered, divergences 0/3/3      (3/3)
+Branin 22-D    regret 0.018 vs random 0.805; dims 4 and 12 found, other 20 -> 0
+
+parity vs Python  (n=60, d=12, 5 hyperparameter points)
+  logML             6.94e-16
+  d logML/dtheta    3.83e-14
+  log prior         2.04e-16
+  d prior/dtheta    2.22e-16
+
+speed, logML + gradient, identical workload
+  python    0.403 ms
+  fortran   0.050 ms
+  speed-up   8.1 x
+```
+
+The gradient parity at 4e-14 is the load-bearing number: it confirms the
+BLAS-3 rewrite of the `rho` gradient is algebraically exact, not merely close.
+
+```
+sum_ij Wd_ij (x_ik - x_jk)^2
+  = 2*sum_i x_ik^2 * rowsum_i - 2*dot( x_k, (Wd X)_k )      [Wd symmetric]
+```
+
+That identity replaces a per-dimension double loop with one `gemm`. Had it been
+wrong, the error would surface here rather than as a quietly mis-sampled
+posterior several layers downstream.
+
+On the speed-up: this is surrogate-fitting cost only, single-threaded on both
+sides. For an objective measured in minutes it changes nothing about total
+wall-clock — the value of the Fortran implementation is integration, not
+throughput.
 
 ## Dependencies
 
-numpy only, for the pilot. No scipy, no torch, no autodiff framework. The
-normal CDF is an Abramowitz & Stegun rational approximation and the linear
-algebra is `numpy.linalg`; the Fortran port will use LAPACK directly.
+Fortran: a Fortran-95 BLAS/LAPACK implementation (MKL or netlib LAPACK95). No
+autodiff framework, because every gradient is analytic.
+
+Python pilot: numpy only. No scipy, no torch. The normal CDF is an Abramowitz &
+Stegun rational approximation; the linear algebra is `numpy.linalg`.
 
 ## Licence
 

@@ -1,3 +1,9 @@
+build/
+*.mod
+*.o
+*.a
 __pycache__/
 *.pyc
-build/
+test/parity_input.txt
+test/parity_python.txt
+test/parity_python_timing.txt
