@@ -67,6 +67,16 @@ module saasbo_mo
     integer               :: n_draws      = 64
     integer               :: n_warmup     = 256
     integer               :: n_candidates = 2000
+    !
+    ! Observations required before ask() will fit a GP and start choosing.
+    !
+    ! This MUST be visible to the caller. Previously it was a hidden internal
+    ! rule of 2*ndim which silently overrode the caller's initial-design size:
+    ! a run seeded with 20 points in 21 dimensions kept sampling at random up
+    ! to observation 42 while appearing to have started the search. The only
+    ! symptom was relevance() returning its never-fitted sentinel.
+    !
+    integer               :: n_min_fit    = 0      ! 0 = derive as max(d+2, 8)
     integer               :: seed         = 0
     real(dp)              :: tau0         = 0.1_dp
     integer               :: fit_n        = -1
@@ -79,6 +89,7 @@ module saasbo_mo
     procedure :: ask       => saasbo_ask
     procedure :: relevance => saasbo_relevance
     procedure :: best      => saasbo_best
+    procedure :: report_plan => saasbo_report_plan
     procedure, private :: fit => saasbo_fit
     procedure, private :: ei  => saasbo_ei
   end type
@@ -240,7 +251,25 @@ contains
     this%fitted = .false.
     this%tgt%d    = ndim
     this%tgt%tau0 = this%tau0
+    if ( this%n_min_fit <= 0 ) this%n_min_fit = max( ndim + 2, 8 )
     call this%rng%seed( this%seed )
+  end subroutine
+
+  !
+  ! Report when the GP will actually take over. Call this after init and before
+  ! the loop: a caller who seeds fewer points than n_min_fit is still sampling
+  ! at random long after they believe the search began, and nothing else in the
+  ! output says so.
+  !
+  subroutine saasbo_report_plan( this, n_init )
+    class(saasbo_ty), intent(in) :: this
+    integer,          intent(in) :: n_init
+    write( *, '(a,i0,a,i0)' ) '  dimensions ', this%d, '   GP fits from observation ', this%n_min_fit
+    if ( n_init < this%n_min_fit ) then
+      write( *, '(a,i0,a,i0,a)' ) &
+        '  NOTE initial design is ', n_init, ' points but the GP needs ', this%n_min_fit, &
+        ' -- evaluations in between are RANDOM, not chosen'
+    end if
   end subroutine
 
   subroutine saasbo_tell( this, x, y )
@@ -354,7 +383,7 @@ contains
 
     allocate( z(this%d) )
 
-    if ( this%n < max( 2 * this%d, 8 ) ) then
+    if ( this%n < this%n_min_fit ) then
       ! Too little data for a GP worth trusting -- stay random.
       do kk = 1, this%d
         z(kk) = this%rng%uniform()
